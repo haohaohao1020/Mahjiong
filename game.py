@@ -1,5 +1,6 @@
 import pygame
-from tile import Tile
+import random
+from tile import Tile, TileSuit
 from deck import Deck
 from player import Player
 from ai import AIPlayer
@@ -8,6 +9,7 @@ from ui import UI
 
 class GameState:
     MENU = "menu"
+    HUAN_SANZHANG = "huan_sanzhang"
     DING_QUE = "dingque"
     PLAYING = "playing"
     SETTLE = "settle"
@@ -37,6 +39,11 @@ class Game:
         self.pending_delay = 0
         self.last_update = pygame.time.get_ticks()
         
+        self.dice = (0, 0)
+        self.huan_target = {}
+        self.huan_selected = {0: [], 1: [], 2: [], 3: []}
+        self.huan_ready = {0: False, 1: False, 2: False, 3: False}
+        
         self.rules = Rules(self)
         
         self.reset_game()
@@ -53,10 +60,112 @@ class Game:
         self.action_candidates = []
         self.pending_action = None
         self.pending_delay = 0
+        self.dice = (0, 0)
+        self.huan_target = {}
+        self.huan_selected = {0: [], 1: [], 2: [], 3: []}
+        self.huan_ready = {0: False, 1: False, 2: False, 3: False}
     
     def start_new_game(self):
         self.reset_game()
         self.deal_tiles()
+        
+        self.dice = (random.randint(1, 6), random.randint(1, 6))
+        dice_total = self.dice[0] + self.dice[1]
+        
+        for p_idx in range(4):
+            if dice_total % 2 == 1:
+                target = (p_idx + 2) % 4
+            elif dice_total in [4, 8, 12]:
+                target = (p_idx + 3) % 4
+            else:
+                target = (p_idx + 1) % 4
+            self.huan_target[p_idx] = target
+        
+        for ai_idx in [1, 2, 3]:
+            self.ai_select_huan_sanzhang(ai_idx)
+        
+        self.state = GameState.HUAN_SANZHANG
+    
+    def ai_select_huan_sanzhang(self, ai_idx):
+        ai_player = self.players[ai_idx]
+        tiles = ai_player.hand.tiles[:]
+        
+        suits = {TileSuit.WAN: [], TileSuit.TIAO: [], TileSuit.TONG: []}
+        for t in tiles:
+            suits[t.suit].append(t)
+        
+        selected = []
+        for suit in [TileSuit.WAN, TileSuit.TIAO, TileSuit.TONG]:
+            if len(suits[suit]) >= 3:
+                selected = suits[suit][:3]
+                break
+        
+        if not selected:
+            selected = tiles[:3]
+        
+        self.huan_selected[ai_idx] = selected
+        self.huan_ready[ai_idx] = True
+    
+    def get_player_huan_selection(self, player_idx):
+        return self.huan_selected[player_idx]
+    
+    def toggle_huan_tile(self, player_idx, tile_idx):
+        if self.huan_ready[player_idx]:
+            return
+        
+        tiles = self.players[player_idx].hand.tiles
+        if tile_idx >= len(tiles):
+            return
+        
+        tile = tiles[tile_idx]
+        
+        current_selection = self.huan_selected[player_idx]
+        current_suits = set(t.suit for t in current_selection)
+        
+        if tile in current_selection:
+            self.huan_selected[player_idx] = [t for t in current_selection if t != tile]
+        else:
+            if len(current_selection) >= 3:
+                return
+            
+            if current_selection and tile.suit not in current_suits:
+                return
+            
+            self.huan_selected[player_idx].append(tile)
+    
+    def confirm_huan_sanzhang(self, player_idx):
+        if len(self.huan_selected[player_idx]) != 3:
+            return False
+        
+        tiles = self.huan_selected[player_idx]
+        suits = set(t.suit for t in tiles)
+        if len(suits) != 1:
+            return False
+        
+        self.huan_ready[player_idx] = True
+        self.check_all_huan_ready()
+        return True
+    
+    def check_all_huan_ready(self):
+        if all(self.huan_ready.values()):
+            self.execute_huan_sanzhang()
+    
+    def execute_huan_sanzhang(self):
+        transfer = {}
+        for p_idx in range(4):
+            target_idx = self.huan_target[p_idx]
+            transfer[target_idx] = self.huan_selected[p_idx][:]
+        
+        for p_idx in range(4):
+            player = self.players[p_idx]
+            for t in self.huan_selected[p_idx]:
+                player.hand.remove_tile(t)
+            
+            for t in transfer[p_idx]:
+                player.hand.add_tile(t)
+            
+            player.hand.sort()
+        
         self.state = GameState.DING_QUE
         for ai in self.players[1:]:
             ai.auto_ding_que()
@@ -67,20 +176,28 @@ class Game:
             for _ in range(13):
                 p.hand.add_tile(self.deck.draw())
             p.hand.sort()
-        
-        dealer = self.players[self.current_turn]
-        dealer.hand.add_tile(self.deck.draw())
-        dealer.hand.sort()
     
     def check_all_ding_que(self):
         return all(p.ding_que_selected for p in self.players)
     
     def start_playing(self):
         self.state = GameState.PLAYING
-        if not self.players[self.current_turn].is_ai:
-            self.players[self.current_turn].can_discard = True
+        dealer = self.players[self.current_turn]
+        dealer.hand.add_tile(self.deck.draw())
+        dealer.hand.sort()
+        
+        if self.rules.check_hu(dealer, dealer.hand.tiles[-1], is_zimo=True):
+            if dealer.is_ai:
+                self.schedule_action(lambda: self.hu_action(dealer, dealer.hand.tiles[-1], is_zimo=True), 500)
+            else:
+                self.waiting_for_action = True
+                self.action_candidates = [(dealer, "hu_zimo", dealer.hand.tiles[-1])]
+                dealer.can_discard = False
         else:
-            self.schedule_action(lambda: self.ai_play(self.players[self.current_turn]), 800)
+            if not dealer.is_ai:
+                dealer.can_discard = True
+            else:
+                self.schedule_action(lambda: self.ai_play(dealer), 800)
     
     def schedule_action(self, action, delay_ms):
         self.pending_action = action
@@ -318,6 +435,8 @@ class Game:
     def handle_event(self, event):
         if self.state == GameState.MENU:
             self.handle_menu_event(event)
+        elif self.state == GameState.HUAN_SANZHANG:
+            self.handle_huan_event(event)
         elif self.state == GameState.DING_QUE:
             self.handle_dingque_event(event)
         elif self.state == GameState.PLAYING:
@@ -329,6 +448,20 @@ class Game:
         if event.type == pygame.MOUSEBUTTONDOWN:
             if self.ui.check_start_button(event.pos):
                 self.start_new_game()
+    
+    def handle_huan_event(self, event):
+        player = self.players[0]
+        
+        if self.huan_ready[0]:
+            return
+        
+        if event.type == pygame.MOUSEBUTTONDOWN:
+            hover_idx = player.hand.get_tile_at_pos(event.pos, self.ui.get_player_hand_area())
+            if hover_idx is not None:
+                self.toggle_huan_tile(0, hover_idx)
+            
+            if self.ui.check_confirm_huan_button(event.pos):
+                self.confirm_huan_sanzhang(0)
     
     def handle_dingque_event(self, event):
         player = self.players[0]
@@ -385,6 +518,8 @@ class Game:
     def render(self):
         if self.state == GameState.MENU:
             self.ui.render_menu()
+        elif self.state == GameState.HUAN_SANZHANG:
+            self.ui.render_huan_sanzhang(self.players, self.dice, self.huan_selected, self.huan_ready)
         elif self.state == GameState.DING_QUE:
             self.ui.render_dingque(self.players)
         elif self.state == GameState.PLAYING:

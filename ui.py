@@ -24,7 +24,9 @@ class UI:
             'gold': (255, 215, 0),
             'button': (70, 130, 180),
             'button_hover': (100, 149, 237),
-            'highlight': (255, 255, 150)
+            'highlight': (255, 255, 150),
+            'selected': (255, 100, 100),
+            'dice': (255, 255, 255)
         }
         
         try:
@@ -40,6 +42,7 @@ class UI:
         
         self.start_button = pygame.Rect(self.width//2 - 100, self.height//2, 200, 60)
         self.restart_button = pygame.Rect(self.width//2 - 100, self.height - 100, 200, 60)
+        self.confirm_huan_button = pygame.Rect(self.width//2 - 100, self.height - 200, 200, 60)
         
         self.dingque_wan = pygame.Rect(200, 500, 150, 80)
         self.dingque_tiao = pygame.Rect(525, 500, 150, 80)
@@ -56,8 +59,11 @@ class UI:
         pygame.draw.rect(self.screen, (50, 120, 50), (50, 50, self.width-100, self.height-100), 5)
         pygame.draw.rect(self.screen, (20, 80, 20), (80, 80, self.width-160, self.height-160), 3)
     
-    def draw_tile(self, x, y, tile, face_up=True, highlight=False):
-        if highlight:
+    def draw_tile(self, x, y, tile, face_up=True, highlight=False, selected=False):
+        if selected:
+            pygame.draw.rect(self.screen, self.colors['selected'], 
+                           (x-5, y-15, self.tile_width+10, self.tile_height+10), border_radius=5)
+        elif highlight:
             pygame.draw.rect(self.screen, self.colors['highlight'], 
                            (x-3, y-3, self.tile_width+6, self.tile_height+6), border_radius=5)
         
@@ -108,8 +114,6 @@ class UI:
             else:
                 color = self.colors['blue']
             
-            font_small = pygame.font.Font("C:/Windows/Fonts/msyh.ttc", 16) if pygame.font.Font("C:/Windows/Fonts/msyh.ttc", 16) else pygame.font.SysFont("simhei", 16)
-            
             try:
                 font = pygame.font.Font("C:/Windows/Fonts/msyh.ttc", 16)
             except:
@@ -122,6 +126,40 @@ class UI:
         else:
             pygame.draw.rect(self.screen, self.colors['tile_back'], 
                            (x, y, small_width, small_height), border_radius=5)
+    
+    def draw_dice(self, x, y, value):
+        dice_size = 50
+        pygame.draw.rect(self.screen, self.colors['dice'], (x, y, dice_size, dice_size), border_radius=10)
+        pygame.draw.rect(self.screen, self.colors['black'], (x, y, dice_size, dice_size), 2, border_radius=10)
+        
+        dot_positions = {
+            1: [(dice_size//2, dice_size//2)],
+            2: [(dice_size//4, dice_size//4), (3*dice_size//4, 3*dice_size//4)],
+            3: [(dice_size//4, dice_size//4), (dice_size//2, dice_size//2), (3*dice_size//4, 3*dice_size//4)],
+            4: [(dice_size//4, dice_size//4), (3*dice_size//4, dice_size//4),
+                (dice_size//4, 3*dice_size//4), (3*dice_size//4, 3*dice_size//4)],
+            5: [(dice_size//4, dice_size//4), (3*dice_size//4, dice_size//4),
+                (dice_size//2, dice_size//2),
+                (dice_size//4, 3*dice_size//4), (3*dice_size//4, 3*dice_size//4)],
+            6: [(dice_size//4, dice_size//4), (dice_size//2, dice_size//4), (3*dice_size//4, dice_size//4),
+                (dice_size//4, 3*dice_size//4), (dice_size//2, 3*dice_size//4), (3*dice_size//4, 3*dice_size//4)]
+        }
+        
+        for dx, dy in dot_positions.get(value, []):
+            pygame.draw.circle(self.screen, self.colors['black'], (x + dx, y + dy), 5)
+    
+    def draw_player_hand_with_selection(self, player, selected_tiles):
+        tiles = player.hand.tiles
+        tile_count = len(tiles)
+        total_width = tile_count * self.tile_width + (tile_count - 1) * self.tile_gap
+        start_x = self.width//2 - total_width//2
+        y = self.height - 100
+        
+        for i, tile in enumerate(tiles):
+            x = start_x + i * (self.tile_width + self.tile_gap)
+            is_selected = tile in selected_tiles
+            is_que = player.ding_que and tile.suit == player.ding_que
+            self.draw_tile(x, y, tile, face_up=True, highlight=is_que, selected=is_selected)
     
     def draw_player_hand(self, player, position=0):
         if position == 0:
@@ -316,6 +354,9 @@ class UI:
     def check_restart_button(self, pos):
         return self.restart_button.collidepoint(pos)
     
+    def check_confirm_huan_button(self, pos):
+        return self.confirm_huan_button.collidepoint(pos)
+    
     def check_dingque_wan(self, pos):
         return self.dingque_wan.collidepoint(pos)
     
@@ -357,6 +398,54 @@ class UI:
         hint_rect = hint.get_rect(center=(self.width//2, self.height//2 + 100))
         self.screen.blit(hint, hint_rect)
     
+    def render_huan_sanzhang(self, players, dice, huan_selected, huan_ready):
+        self.draw_table()
+        
+        title = self.font_medium.render("换三张", True, self.colors['gold'])
+        title_rect = title.get_rect(center=(self.width//2, 60))
+        self.screen.blit(title, title_rect)
+        
+        dice_total = dice[0] + dice[1]
+        if dice_total % 2 == 1:
+            target_text = "单数：和对家换牌"
+        elif dice_total in [4, 8, 12]:
+            target_text = f"{dice_total}点：和上家换牌"
+        else:
+            target_text = f"{dice_total}点：和下家换牌"
+        
+        hint1 = self.font_small.render("选择3张同一门的牌（点击牌选择/取消）", True, self.colors['white'])
+        hint1_rect = hint1.get_rect(center=(self.width//2, 100))
+        self.screen.blit(hint1, hint1_rect)
+        
+        hint2 = self.font_small.render(target_text, True, self.colors['gold'])
+        hint2_rect = hint2.get_rect(center=(self.width//2, 130))
+        self.screen.blit(hint2, hint2_rect)
+        
+        self.draw_dice(self.width//2 - 70, 160, dice[0])
+        self.draw_dice(self.width//2 + 20, 160, dice[1])
+        
+        self.draw_ai_hands(players)
+        self.draw_player_hand_with_selection(players[0], huan_selected[0])
+        
+        selected_count = len(huan_selected[0])
+        if selected_count == 3:
+            same_suit = len(set(t.suit for t in huan_selected[0])) == 1
+            if same_suit and not huan_ready[0]:
+                pygame.draw.rect(self.screen, (0, 150, 0), self.confirm_huan_button, border_radius=10)
+                pygame.draw.rect(self.screen, self.colors['white'], self.confirm_huan_button, 3, border_radius=10)
+                confirm_text = self.font_medium.render("确认换牌", True, self.colors['white'])
+                confirm_rect = confirm_text.get_rect(center=self.confirm_huan_button.center)
+                self.screen.blit(confirm_text, confirm_rect)
+            elif not same_suit:
+                warn = self.font_small.render("必须选择同一门的3张牌！", True, self.colors['red'])
+                warn_rect = warn.get_rect(center=(self.width//2, self.height - 200))
+                self.screen.blit(warn, warn_rect)
+        
+        if huan_ready[0]:
+            wait = self.font_medium.render("等待其他玩家...", True, self.colors['gold'])
+            wait_rect = wait.get_rect(center=(self.width//2, self.height - 200))
+            self.screen.blit(wait, wait_rect)
+    
     def render_dingque(self, players):
         self.draw_table()
         
@@ -368,7 +457,8 @@ class UI:
         hint_rect = hint.get_rect(center=(self.width//2, 140))
         self.screen.blit(hint, hint_rect)
         
-        self.draw_player_hand(players[0])
+        self.draw_ai_hands(players)
+        self.draw_player_hand(players[0], 0)
         
         if players[0].ding_que_selected:
             selected = self.font_medium.render("已选定，等待其他玩家...", True, self.colors['gold'])
