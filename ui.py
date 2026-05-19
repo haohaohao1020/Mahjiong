@@ -50,9 +50,38 @@ class UI:
         
         self.action_buttons = []
         self.pass_button = None
+        
+        self.tile_rects = []
+    
+    def get_tile_rects(self, tiles):
+        rects = []
+        tile_count = len(tiles)
+        if tile_count == 0:
+            return rects
+        
+        total_width = tile_count * self.tile_width + (tile_count - 1) * self.tile_gap
+        start_x = self.width//2 - total_width//2
+        y = self.height - 100
+        
+        for i in range(tile_count):
+            x = start_x + i * (self.tile_width + self.tile_gap)
+            rect = pygame.Rect(x, y, self.tile_width, self.tile_height)
+            rects.append(rect)
+        
+        return rects
+    
+    def get_tile_index_at_pos(self, pos, tiles):
+        self.tile_rects = self.get_tile_rects(tiles)
+        mx, my = pos
+        
+        for i, rect in enumerate(self.tile_rects):
+            if rect.collidepoint(mx, my):
+                return i
+        
+        return None
     
     def get_player_hand_area(self):
-        return (self.width//2, self.height - 100, self.tile_width, self.tile_height, self.tile_gap)
+        return (self.height - 100, self.tile_width, self.tile_height, self.tile_gap)
     
     def draw_table(self):
         self.screen.fill(self.colors['table'])
@@ -148,16 +177,20 @@ class UI:
         for dx, dy in dot_positions.get(value, []):
             pygame.draw.circle(self.screen, self.colors['black'], (x + dx, y + dy), 5)
     
-    def draw_player_hand_with_selection(self, player, selected_tiles):
-        tiles = player.hand.tiles
+    def draw_player_hand_with_indices(self, tiles, selected_indices, player):
         tile_count = len(tiles)
         total_width = tile_count * self.tile_width + (tile_count - 1) * self.tile_gap
         start_x = self.width//2 - total_width//2
         y = self.height - 100
         
+        self.tile_rects = []
+        
         for i, tile in enumerate(tiles):
             x = start_x + i * (self.tile_width + self.tile_gap)
-            is_selected = tile in selected_tiles
+            rect = pygame.Rect(x, y, self.tile_width, self.tile_height)
+            self.tile_rects.append(rect)
+            
+            is_selected = i in selected_indices
             is_que = player.ding_que and tile.suit == player.ding_que
             self.draw_tile(x, y, tile, face_up=True, highlight=is_que, selected=is_selected)
     
@@ -169,8 +202,13 @@ class UI:
             start_x = self.width//2 - total_width//2
             y = self.height - 100
             
+            self.tile_rects = []
+            
             for i, tile in enumerate(tiles):
                 x = start_x + i * (self.tile_width + self.tile_gap)
+                rect = pygame.Rect(x, y, self.tile_width, self.tile_height)
+                self.tile_rects.append(rect)
+                
                 is_que = player.ding_que and tile.suit == player.ding_que
                 self.draw_tile(x, y, tile, face_up=True, highlight=is_que)
     
@@ -398,7 +436,7 @@ class UI:
         hint_rect = hint.get_rect(center=(self.width//2, self.height//2 + 100))
         self.screen.blit(hint, hint_rect)
     
-    def render_huan_sanzhang(self, players, dice, huan_selected, huan_ready):
+    def render_huan_sanzhang(self, players, dice, huan_selected_indices, huan_ready):
         self.draw_table()
         
         title = self.font_medium.render("换三张", True, self.colors['gold'])
@@ -425,11 +463,14 @@ class UI:
         self.draw_dice(self.width//2 + 20, 160, dice[1])
         
         self.draw_ai_hands(players)
-        self.draw_player_hand_with_selection(players[0], huan_selected[0])
+        self.draw_player_hand_with_indices(players[0].hand.tiles, huan_selected_indices[0], players[0])
         
-        selected_count = len(huan_selected[0])
+        selected_count = len(huan_selected_indices[0])
+        tiles = players[0].hand.tiles
+        
         if selected_count == 3:
-            same_suit = len(set(t.suit for t in huan_selected[0])) == 1
+            indices = huan_selected_indices[0]
+            same_suit = len(set(tiles[i].suit for i in indices)) == 1
             if same_suit and not huan_ready[0]:
                 pygame.draw.rect(self.screen, (0, 150, 0), self.confirm_huan_button, border_radius=10)
                 pygame.draw.rect(self.screen, self.colors['white'], self.confirm_huan_button, 3, border_radius=10)

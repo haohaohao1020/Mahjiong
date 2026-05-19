@@ -35,17 +35,16 @@ class Game:
         self.game_over = False
         self.winners = []
         
-        self.pending_action = None
-        self.pending_delay = 0
-        self.last_update = pygame.time.get_ticks()
+        self.pending_action_queue = []
+        self.last_process_time = 0
         
         self.dice = (0, 0)
         self.huan_target = {}
         self.huan_selected = {0: [], 1: [], 2: [], 3: []}
+        self.huan_selected_indices = {0: [], 1: [], 2: [], 3: []}
         self.huan_ready = {0: False, 1: False, 2: False, 3: False}
         
         self.rules = Rules(self)
-        
         self.reset_game()
     
     def reset_game(self):
@@ -58,12 +57,40 @@ class Game:
         self.discard_tile = None
         self.waiting_for_action = False
         self.action_candidates = []
-        self.pending_action = None
-        self.pending_delay = 0
+        self.pending_action_queue = []
+        self.last_process_time = 0
         self.dice = (0, 0)
         self.huan_target = {}
         self.huan_selected = {0: [], 1: [], 2: [], 3: []}
+        self.huan_selected_indices = {0: [], 1: [], 2: [], 3: []}
         self.huan_ready = {0: False, 1: False, 2: False, 3: False}
+    
+    def schedule_action(self, action_func, *args, **kwargs):
+        delay = kwargs.get('delay', 500)
+        self.pending_action_queue.append({
+            'func': action_func,
+            'args': args,
+            'kwargs': kwargs,
+            'execute_time': pygame.time.get_ticks() + delay
+        })
+    
+    def update(self):
+        current_time = pygame.time.get_ticks()
+        to_execute = []
+        
+        for action in self.pending_action_queue:
+            if current_time >= action['execute_time']:
+                to_execute.append(action)
+        
+        for action in to_execute:
+            self.pending_action_queue.remove(action)
+            kwargs = action['kwargs'].copy()
+            if 'delay' in kwargs:
+                del kwargs['delay']
+            try:
+                action['func'](*action['args'], **kwargs)
+            except Exception as e:
+                print(f"Action error: {e}")
     
     def start_new_game(self):
         self.reset_game()
@@ -91,23 +118,21 @@ class Game:
         tiles = ai_player.hand.tiles[:]
         
         suits = {TileSuit.WAN: [], TileSuit.TIAO: [], TileSuit.TONG: []}
-        for t in tiles:
-            suits[t.suit].append(t)
+        for i, t in enumerate(tiles):
+            suits[t.suit].append((i, t))
         
-        selected = []
+        selected_indices = []
         for suit in [TileSuit.WAN, TileSuit.TIAO, TileSuit.TONG]:
             if len(suits[suit]) >= 3:
-                selected = suits[suit][:3]
+                selected_indices = [item[0] for item in suits[suit][:3]]
                 break
         
-        if not selected:
-            selected = tiles[:3]
+        if not selected_indices:
+            selected_indices = [0, 1, 2]
         
-        self.huan_selected[ai_idx] = selected
+        self.huan_selected_indices[ai_idx] = selected_indices
+        self.huan_selected[ai_idx] = [tiles[i] for i in selected_indices]
         self.huan_ready[ai_idx] = True
-    
-    def get_player_huan_selection(self, player_idx):
-        return self.huan_selected[player_idx]
     
     def toggle_huan_tile(self, player_idx, tile_idx):
         if self.huan_ready[player_idx]:
@@ -117,28 +142,29 @@ class Game:
         if tile_idx >= len(tiles):
             return
         
-        tile = tiles[tile_idx]
+        current_indices = self.huan_selected_indices[player_idx]
         
-        current_selection = self.huan_selected[player_idx]
-        current_suits = set(t.suit for t in current_selection)
-        
-        if tile in current_selection:
-            self.huan_selected[player_idx] = [t for t in current_selection if t != tile]
+        if tile_idx in current_indices:
+            self.huan_selected_indices[player_idx] = [i for i in current_indices if i != tile_idx]
+            self.huan_selected[player_idx] = [tiles[i] for i in self.huan_selected_indices[player_idx]]
         else:
-            if len(current_selection) >= 3:
+            if len(current_indices) >= 3:
                 return
             
-            if current_selection and tile.suit not in current_suits:
+            current_suits = set(tiles[i].suit for i in current_indices)
+            if current_indices and tiles[tile_idx].suit not in current_suits:
                 return
             
-            self.huan_selected[player_idx].append(tile)
+            self.huan_selected_indices[player_idx].append(tile_idx)
+            self.huan_selected[player_idx] = [tiles[i] for i in self.huan_selected_indices[player_idx]]
     
     def confirm_huan_sanzhang(self, player_idx):
-        if len(self.huan_selected[player_idx]) != 3:
+        if len(self.huan_selected_indices[player_idx]) != 3:
             return False
         
-        tiles = self.huan_selected[player_idx]
-        suits = set(t.suit for t in tiles)
+        tiles = self.players[player_idx].hand.tiles
+        indices = self.huan_selected_indices[player_idx]
+        suits = set(tiles[i].suit for i in indices)
         if len(suits) != 1:
             return False
         
@@ -154,12 +180,16 @@ class Game:
         transfer = {}
         for p_idx in range(4):
             target_idx = self.huan_target[p_idx]
-            transfer[target_idx] = self.huan_selected[p_idx][:]
+            indices = self.huan_selected_indices[p_idx]
+            tiles = self.players[p_idx].hand.tiles
+            transfer[target_idx] = [tiles[i].copy() for i in indices]
         
         for p_idx in range(4):
             player = self.players[p_idx]
-            for t in self.huan_selected[p_idx]:
-                player.hand.remove_tile(t)
+            indices_to_remove = sorted(self.huan_selected_indices[p_idx], reverse=True)
+            for idx in indices_to_remove:
+                if idx < len(player.hand.tiles):
+                    del player.hand.tiles[idx]
             
             for t in transfer[p_idx]:
                 player.hand.add_tile(t)
@@ -186,57 +216,55 @@ class Game:
         dealer.hand.add_tile(self.deck.draw())
         dealer.hand.sort()
         
-        if self.rules.check_hu(dealer, dealer.hand.tiles[-1], is_zimo=True):
+        last_tile = dealer.hand.tiles[-1]
+        if self.rules.check_hu(dealer, last_tile, is_zimo=True):
             if dealer.is_ai:
-                self.schedule_action(lambda: self.hu_action(dealer, dealer.hand.tiles[-1], is_zimo=True), 500)
+                self.schedule_action(self.execute_ai_hu, dealer, last_tile, True, False, delay=600)
             else:
                 self.waiting_for_action = True
-                self.action_candidates = [(dealer, "hu_zimo", dealer.hand.tiles[-1])]
+                self.action_candidates = [(dealer, "hu_zimo", last_tile)]
                 dealer.can_discard = False
         else:
             if not dealer.is_ai:
                 dealer.can_discard = True
             else:
-                self.schedule_action(lambda: self.ai_play(dealer), 800)
-    
-    def schedule_action(self, action, delay_ms):
-        self.pending_action = action
-        self.pending_delay = delay_ms
-        self.last_update = pygame.time.get_ticks()
-    
-    def update(self):
-        if self.pending_action:
-            current_time = pygame.time.get_ticks()
-            if current_time - self.last_update >= self.pending_delay:
-                action = self.pending_action
-                self.pending_action = None
-                self.pending_delay = 0
-                action()
+                self.schedule_action(self.execute_ai_discard, dealer, delay=800)
     
     def next_turn(self):
-        if self.game_over:
+        if self.game_over or self.state != GameState.PLAYING:
             return
         
         self.current_turn = (self.current_turn + 1) % 4
         while self.players[self.current_turn].has_won:
             self.current_turn = (self.current_turn + 1) % 4
+            if self.current_turn == self.players.index(self.winners[0]) if self.winners else -1:
+                if self.deck.remaining() <= 0:
+                    self.liu_ju()
+                    return
         
         if self.deck.remaining() <= 0:
             self.liu_ju()
             return
         
-        self.draw_tile_for_current()
+        self.schedule_action(self.draw_tile_for_current, delay=300)
     
     def draw_tile_for_current(self):
+        if self.game_over:
+            return
+            
         player = self.players[self.current_turn]
         tile = self.deck.draw()
+        if tile is None:
+            self.liu_ju()
+            return
+            
         player.hand.add_tile(tile)
         player.hand.sort()
         player.just_drawn = tile
         
         if self.rules.check_hu(player, tile, is_zimo=True):
             if player.is_ai:
-                self.schedule_action(lambda: self.hu_action(player, tile, is_zimo=True), 500)
+                self.schedule_action(self.execute_ai_hu, player, tile, True, False, delay=500)
             else:
                 self.waiting_for_action = True
                 self.action_candidates = [(player, "hu_zimo", tile)]
@@ -244,18 +272,21 @@ class Game:
         else:
             player.can_discard = not player.is_ai
             if player.is_ai:
-                self.schedule_action(lambda: self.ai_play(player), 800)
+                self.schedule_action(self.execute_ai_discard, player, delay=700)
     
     def discard(self, player, tile):
-        if not player.can_discard:
+        if not player.can_discard or self.game_over:
             return
         
         player.hand.remove_tile(tile)
         player.just_drawn = None
         player.can_discard = False
-        player.discards.append(tile)
+        player.discards.append(tile.copy())
         self.discard_tile = tile
         
+        self.check_actions_after_discard(player, tile)
+    
+    def check_actions_after_discard(self, player, tile):
         hu_players = []
         gang_players = []
         peng_players = []
@@ -267,11 +298,11 @@ class Game:
                 continue
             
             if self.rules.check_hu(p, tile, is_zimo=False):
-                hu_players.append((p, "hu_dianpao", tile))
+                hu_players.append((p, "hu_dianpao", tile.copy()))
             if self.rules.check_gang(p, tile, is_ming=True):
-                gang_players.append((p, "gang_ming", tile))
+                gang_players.append((p, "gang_ming", tile.copy()))
             if self.rules.check_peng(p, tile):
-                peng_players.append((p, "peng", tile))
+                peng_players.append((p, "peng", tile.copy()))
         
         self.action_candidates = hu_players + gang_players + peng_players
         
@@ -284,31 +315,68 @@ class Game:
             if player_need_action:
                 self.waiting_for_action = True
             else:
-                self.schedule_action(lambda: self.resolve_ai_actions(), 500)
+                self.schedule_action(self.execute_ai_actions, delay=600)
         else:
-            self.schedule_action(lambda: self.next_turn(), 300)
+            self.schedule_action(self.next_turn, delay=300)
     
-    def resolve_ai_actions(self):
-        if not self.action_candidates:
+    def execute_ai_actions(self):
+        if not self.action_candidates or self.game_over:
             return
         
         first_action = self.action_candidates[0]
         action_type = first_action[1]
         
         if action_type == "hu_dianpao":
-            for p, _, tile in self.action_candidates:
-                self.hu_action(p, tile, is_zimo=False)
+            hu_count = len(self.action_candidates)
+            for idx, (p, _, tile) in enumerate(self.action_candidates):
+                delay = idx * 200
+                self.schedule_action(self.execute_single_hu, p, tile, False, False, delay=delay)
         elif action_type == "gang_ming":
             p, _, tile = self.action_candidates[0]
-            self.gang_action(p, tile, is_ming=True)
+            self.schedule_action(self.execute_ai_gang, p, tile, True, delay=300)
         elif action_type == "peng":
             p, _, tile = self.action_candidates[0]
-            self.peng_action(p, tile)
+            self.schedule_action(self.execute_ai_peng, p, tile, delay=300)
+    
+    def execute_single_hu(self, player, tile, is_zimo, is_gangshanghua):
+        if self.game_over:
+            return
+        self.hu_action(player, tile, is_zimo, is_gangshanghua)
+    
+    def execute_ai_hu(self, player, tile, is_zimo, is_gangshanghua):
+        if self.game_over:
+            return
+        self.hu_action(player, tile, is_zimo, is_gangshanghua)
+    
+    def execute_ai_peng(self, player, tile):
+        if self.game_over:
+            return
+        self.peng_action(player, tile)
+    
+    def execute_ai_gang(self, player, tile, is_ming):
+        if self.game_over:
+            return
+        self.gang_action(player, tile, is_ming)
+    
+    def execute_ai_discard(self, ai_player, from_peng=False):
+        if self.game_over or ai_player.has_won:
+            return
+        
+        if from_peng:
+            tile = ai_player.choose_discard(from_peng=True)
+        else:
+            tile = ai_player.choose_discard()
+        
+        if tile and tile in ai_player.hand.tiles:
+            self.discard(ai_player, tile)
     
     def peng_action(self, player, tile):
+        if self.game_over:
+            return
+            
         player.hand.remove_tile(tile)
         player.hand.remove_tile(tile)
-        player.pengs.append(tile)
+        player.pengs.append(tile.copy())
         
         self.discard_tile = None
         self.action_candidates = []
@@ -316,45 +384,40 @@ class Game:
         self.current_turn = player.index
         
         if self.rules.check_gang_after_peng(player):
+            matching_tiles = [t for t in player.hand.tiles if t == tile]
             if player.is_ai:
-                matching_tiles = [t for t in player.hand.tiles if t == tile]
                 if matching_tiles:
-                    self.schedule_action(lambda: self.gang_action(player, matching_tiles[0], is_ming=True), 500)
+                    self.schedule_action(self.execute_ai_gang, player, matching_tiles[0].copy(), True, delay=500)
                     return
             else:
                 self.waiting_for_action = True
-                self.action_candidates = [(player, "gang_bu", tile)]
+                self.action_candidates = [(player, "gang_bu", tile.copy())]
                 return
         
         if player.is_ai:
-            self.schedule_action(lambda: self.ai_play(player, from_peng=True), 500)
+            self.schedule_action(self.execute_ai_discard, player, True, delay=500)
         else:
             player.can_discard = True
     
     def gang_action(self, player, tile, is_ming=True):
+        if self.game_over:
+            return
+            
         if is_ming:
-            player.ming_gangs.append(tile)
+            player.ming_gangs.append(tile.copy())
             if tile in player.pengs:
                 player.pengs.remove(tile)
                 if tile in player.hand.tiles:
                     player.hand.remove_tile(tile)
             else:
-                count = 0
-                tiles_to_remove = []
-                for t in player.hand.tiles:
-                    if t == tile and count < 3:
-                        tiles_to_remove.append(t)
-                        count += 1
-                for t in tiles_to_remove:
-                    player.hand.remove_tile(t)
+                for _ in range(3):
+                    if tile in player.hand.tiles:
+                        player.hand.remove_tile(tile)
         else:
-            player.an_gangs.append(tile)
-            tiles_to_remove = []
-            for t in player.hand.tiles:
-                if t == tile:
-                    tiles_to_remove.append(t)
-            for t in tiles_to_remove:
-                player.hand.remove_tile(t)
+            player.an_gangs.append(tile.copy())
+            for _ in range(4):
+                if tile in player.hand.tiles:
+                    player.hand.remove_tile(tile)
         
         self.rules.settle_gang(player, is_ming)
         self.discard_tile = None
@@ -367,6 +430,10 @@ class Game:
             return
         
         gang_tile = self.deck.draw()
+        if gang_tile is None:
+            self.liu_ju()
+            return
+            
         player.hand.add_tile(gang_tile)
         player.hand.sort()
         player.just_drawn = gang_tile
@@ -374,23 +441,26 @@ class Game:
         
         if self.rules.check_hu(player, gang_tile, is_zimo=True, is_gangshanghua=True):
             if player.is_ai:
-                self.schedule_action(lambda: self.hu_action(player, gang_tile, is_zimo=True, is_gangshanghua=True), 500)
+                self.schedule_action(self.execute_ai_hu, player, gang_tile.copy(), True, True, delay=500)
             else:
                 self.waiting_for_action = True
-                self.action_candidates = [(player, "hu_gangshanghua", gang_tile)]
+                self.action_candidates = [(player, "hu_gangshanghua", gang_tile.copy())]
                 player.can_discard = False
         else:
             player.gang_just_happened = False
             if player.is_ai:
-                self.schedule_action(lambda: self.ai_play(player), 500)
+                self.schedule_action(self.execute_ai_discard, player, delay=500)
             else:
                 player.can_discard = True
     
     def hu_action(self, player, tile, is_zimo=True, is_gangshanghua=False, is_gangshangpao=False, is_qianggang=False):
+        if self.game_over:
+            return
+            
         player.has_won = True
         self.winners.append(player)
         
-        fan_info = self.rules.calculate_fan(player, tile, is_zimo, is_gangshanghua, is_gangshangpao, is_qianggang)
+        fan_info = self.rules.calculate_fan(player, tile.copy(), is_zimo, is_gangshanghua, is_gangshangpao, is_qianggang)
         player.fan_info = fan_info
         
         if not is_zimo and not is_gangshangpao and not is_qianggang:
@@ -416,21 +486,19 @@ class Game:
         
         if is_zimo or is_gangshanghua:
             self.current_turn = player.index
-            self.schedule_action(lambda: self.next_turn(), 500)
-        else:
-            self.schedule_action(lambda: self.next_turn(), 500)
-    
-    def liu_ju(self):
-        self.game_over = True
-        self.state = GameState.SETTLE
-    
-    def ai_play(self, ai_player, from_peng=False):
-        if ai_player.has_won:
+        
+        remaining_alive = sum(1 for p in self.players if not p.has_won)
+        if remaining_alive <= 1:
+            self.game_over = True
+            self.state = GameState.SETTLE
             return
         
-        tile = ai_player.choose_discard(from_peng=from_peng)
-        if tile:
-            self.discard(ai_player, tile)
+        self.schedule_action(self.next_turn, delay=400)
+    
+    def liu_ju(self):
+        if not self.game_over:
+            self.game_over = True
+            self.state = GameState.SETTLE
     
     def handle_event(self, event):
         if self.state == GameState.MENU:
@@ -450,14 +518,12 @@ class Game:
                 self.start_new_game()
     
     def handle_huan_event(self, event):
-        player = self.players[0]
-        
         if self.huan_ready[0]:
             return
         
         if event.type == pygame.MOUSEBUTTONDOWN:
-            hover_idx = player.hand.get_tile_at_pos(event.pos, self.ui.get_player_hand_area())
-            if hover_idx is not None:
+            hover_idx = self.ui.get_tile_index_at_pos(event.pos, self.players[0].hand.tiles)
+            if hover_idx is not None and hover_idx < len(self.players[0].hand.tiles):
                 self.toggle_huan_tile(0, hover_idx)
             
             if self.ui.check_confirm_huan_button(event.pos):
@@ -503,8 +569,8 @@ class Game:
             return
         
         if player.can_discard and event.type == pygame.MOUSEBUTTONDOWN:
-            hover_idx = player.hand.get_tile_at_pos(event.pos, self.ui.get_player_hand_area())
-            if hover_idx is not None:
+            hover_idx = self.ui.get_tile_index_at_pos(event.pos, player.hand.tiles)
+            if hover_idx is not None and hover_idx < len(player.hand.tiles):
                 tile = player.hand.tiles[hover_idx]
                 if self.rules.can_discard(player, tile):
                     self.discard(player, tile)
@@ -519,7 +585,7 @@ class Game:
         if self.state == GameState.MENU:
             self.ui.render_menu()
         elif self.state == GameState.HUAN_SANZHANG:
-            self.ui.render_huan_sanzhang(self.players, self.dice, self.huan_selected, self.huan_ready)
+            self.ui.render_huan_sanzhang(self.players, self.dice, self.huan_selected_indices, self.huan_ready)
         elif self.state == GameState.DING_QUE:
             self.ui.render_dingque(self.players)
         elif self.state == GameState.PLAYING:
